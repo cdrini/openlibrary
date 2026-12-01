@@ -41,6 +41,7 @@
 ^GET /works/OL[^/]+W/editions\.json$
 ^GET /works/OL[^/]+W/lists\.json$
 ^GET /works/OL[^/]+W/ratings\.json$
+^POST /books/OL[^/]+M/sync_ia\.json$
 ^POST /books/[^/]+/[^/]+/borrow$
 ^POST /borrow/ia/[^/]+$
 ^POST /lists/[^/]+/delete\.json$

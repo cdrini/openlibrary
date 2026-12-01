@@ -6,8 +6,7 @@ $ edition_id = edition and edition.key.split('/')[2]
   <!-- Don't need to translate admin only buttons (at least initially)-->
   <div class="admin-bar">
     $if ocaid:
-      <form method="GET" action="/admin/sync">
-        <input type="hidden" name="edition_id" value="$edition_id"/>
+      <form method="POST" action="/books/$edition_id/sync_ia.json">
         <input type="submit" class="cta-btn cta-btn--small cta-btn--vanilla" value="$_('Sync Archive.org ID')"/>
       </form>
       <form method="GET" action="https://archive.org/details/$ocaid">

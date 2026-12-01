@@ -16,7 +16,6 @@ from infogami.utils.context import context
 from infogami.utils.view import add_flash_message, public, render
 from openlibrary import accounts
 from openlibrary.accounts.model import Account, OpenLibraryAccount, clear_cookies
-from openlibrary.catalog.add_book import update_ia_metadata_for_ol_edition
 from openlibrary.core import (
     admin as admin_stats,
 )
@@ -200,17 +199,6 @@ class resolve_redirects:
         summary = Work.resolve_redirect_chain(params.key, test=test)
 
         return delegate.RawText(json.dumps(summary), content_type="application/json")
-
-
-class sync_ol_ia:
-    def GET(self):
-        """Updates an Open Library edition's Archive.org item by writing its
-        latest openlibrary_work and openlibrary_edition to the
-        Archive.org item's metadata.
-        """
-        i = web.input(edition_id="")
-        data = update_ia_metadata_for_ol_edition(i.edition_id)
-        return delegate.RawText(json.dumps(data), content_type="application/json")
 
 
 class people_view:
@@ -709,7 +697,6 @@ def setup():
     register_admin_page("/admin/graphs", _graphs, label="")
     register_admin_page("/admin/permissions", permissions, label="")
     register_admin_page("/admin/solr", solr, label="", librarians=True)
-    register_admin_page("/admin/sync", sync_ol_ia, label="", librarians=True)
     register_admin_page("/admin/resolve_redirects", resolve_redirects, label="Resolve Redirects")
 
     register_admin_page("/admin/imports", imports_home, label="")

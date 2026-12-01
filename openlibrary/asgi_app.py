@@ -131,7 +131,7 @@ def setup_debugpy():
 sentry: Sentry | None = None
 
 
-def _include_routers(app: FastAPI) -> None:
+def _include_routers(app: FastAPI) -> None:  # noqa: PLR0915
     """Include all FastAPI routers."""
     from openlibrary.fastapi.about import pages as about_pages
     from openlibrary.fastapi.account import pages as account_pages
@@ -141,6 +141,7 @@ def _include_routers(app: FastAPI) -> None:
     from openlibrary.fastapi.borrow import router as borrow_router
     from openlibrary.fastapi.cdn import router as cdn_router
     from openlibrary.fastapi.checkins import router as checkins_router
+    from openlibrary.fastapi.ia_sync import router as ia_sync_router
     from openlibrary.fastapi.importapi import router as importapi_router
     from openlibrary.fastapi.internal.api import router as internal_router
     from openlibrary.fastapi.languages import router as languages_router
@@ -177,6 +178,7 @@ def _include_routers(app: FastAPI) -> None:
     app.include_router(checkins_router)
     app.include_router(importapi_router)
     app.include_router(internal_router)
+    app.include_router(ia_sync_router)
     app.include_router(languages_router)
     app.include_router(link_router)
     app.include_router(lists_router)
