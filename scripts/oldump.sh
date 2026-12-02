@@ -32,7 +32,7 @@
 # Successful data dumps are transferred to:
 #     https://archive.org/details/ol_exports?sort=-publicdate
 
-set -e
+set -eo pipefail
 
 # To run a testing subset of the full ol-dump, uncomment the following line.
 # export OLDUMP_TESTING=true
@@ -67,6 +67,14 @@ function cleanup() {
     rm -rf $TMPDIR/sitemaps
 }
 
+# Dump queries run for hours, so override any statement_timeout the pooled server
+# connection carries (e.g. one left behind by another pgbouncer client).
+# -1 runs everything in one transaction so SET LOCAL holds even through pgbouncer;
+# -q keeps psql from writing "SET" into the dump output.
+function psql_dump() {
+    psql -q -1 -c "SET LOCAL statement_timeout = 0" "$@"
+}
+
 function log() {
     echo "$(date +'%Y-%m-%d %H:%M:%S') [openlibrary.dump] * $@" 1>&2
 }
@@ -77,7 +85,8 @@ function archive_dumps() {
     # https://catalogd.archive.org/catalog.php?checked=1&all=1&banner=rsync%20timeout
     # TODO: Switch to ia client tool. This will only work in production 'til then
     log "ia version is v$(ia --version)"  # ia version is v2.2.0
-    is_uploaded=$(ia list ${dump} | wc -l)
+    # ia list exits non-zero when the item doesn't exist yet
+    is_uploaded=$( { ia list ${dump} || true; } | wc -l)
     if [[ $is_uploaded == 0 || $OLDUMP_FORCE_ARCHIVE == true ]]
     then
         log "archive_dumps(): $dump"
@@ -114,7 +123,7 @@ then
   if [[ ! -f $(compgen -G "ol_dump_reading-log_$yyyymm*.txt.gz") ]]
   then
       log "generating reading log table: ol_dump_reading-log_$yyyymmdd.txt.gz"
-      time psql --set=upto="$yyyymmdd" -f $SCRIPTS/dump-reading-log.sql | gzip -c > ol_dump_reading-log_$yyyymmdd.txt.gz
+      time psql_dump --set=upto="$yyyymmdd" -f $SCRIPTS/dump-reading-log.sql | gzip -c > ol_dump_reading-log_$yyyymmdd.txt.gz
   else
       log "Skipping: $(compgen -G "ol_dump_reading-log_$yyyymm*.txt.gz")"
   fi
@@ -124,7 +133,7 @@ then
   if [[ ! -f $(compgen -G "ol_dump_covers_metadata_$yyyymm*.txt.gz") ]]
   then
       log "generating coverstore dump: ol_dump_covers_metadata_$yyyymmdd.txt.gz"
-      time psql -d coverstore --set=upto="$yyyymmdd" -f $SCRIPTS/dump-covers-metadata.sql | gzip -c > ol_dump_covers_metadata_$yyyymmdd.txt.gz
+      time psql_dump -d coverstore --set=upto="$yyyymmdd" -f $SCRIPTS/dump-covers-metadata.sql | gzip -c > ol_dump_covers_metadata_$yyyymmdd.txt.gz
   else
       log "Skipping: $(compgen -G "ol_dump_covers_metadata_$yyyymmdd*.txt.gz")"
   fi
@@ -133,7 +142,7 @@ then
   if [[ ! -f $(compgen -G "ol_dump_ratings_$yyyymm*.txt.gz") ]]
   then
       log "generating ratings table: ol_dump_ratings_$yyyymmdd.txt.gz"
-      time psql --set=upto="$yyyymmdd" -f $SCRIPTS/dump-ratings.sql | gzip -c > ol_dump_ratings_$yyyymmdd.txt.gz
+      time psql_dump --set=upto="$yyyymmdd" -f $SCRIPTS/dump-ratings.sql | gzip -c > ol_dump_ratings_$yyyymmdd.txt.gz
   else
       log "Skipping: $(compgen -G "ol_dump_ratings_$yyyymm*.txt.gz")"
   fi
@@ -143,7 +152,7 @@ then
   if [[ ! -f $(compgen -G "ol_dump_wikidata_$yyyymm*.txt.gz") ]]
   then
       log "generating wikidata table: ol_dump_wikidata_$yyyymmdd.txt.gz"
-      time psql -f $SCRIPTS/dump-wikidata.sql | gzip -c > ol_dump_wikidata_$yyyymmdd.txt.gz
+      time psql_dump -f $SCRIPTS/dump-wikidata.sql | gzip -c > ol_dump_wikidata_$yyyymmdd.txt.gz
   else
       log "Skipping: $(compgen -G "ol_dump_wikidata_$yyyymm*.txt.gz")"
   fi
@@ -155,7 +164,7 @@ then
       # In production, we copy the contents of our database into the `data.txt.gz` file.
       # else if we are testing, save a lot of time by using a preexisting `data.txt.gz`.
       if [[ -z $OLDUMP_TESTING ]]; then
-	  time psql -c "copy data to stdout" | gzip -c > data.txt.gz
+	  time psql_dump -c "copy data to stdout" | gzip -c > data.txt.gz
       fi
   else
       log "Skipping: data.txt.gz"
