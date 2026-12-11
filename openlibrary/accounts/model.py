@@ -25,6 +25,7 @@ from infogami.infobase.client import ClientException
 from infogami.utils.view import public, render_template
 from openlibrary.config import LOGIN_COOKIE_NAME
 from openlibrary.core import helpers, stats
+from openlibrary.core.async_db import fetch_val
 from openlibrary.core.bestbook import Bestbook
 from openlibrary.core.booknotes import Booknotes
 from openlibrary.core.bookshelves import Bookshelves
@@ -229,6 +230,37 @@ def verify_session_cookie(cookie_value: str) -> bool:
     except ValueError:
         return False
     return verify_hash(get_secret_key(), data, signature)
+
+
+def session_began_before(login_time: str, valid_after: str | None) -> bool:
+    """True if a session that began at ``login_time`` predates ``valid_after``.
+
+    Both are ISO times in UTC to the second, as session cookies record them.
+    A time that can't be read counts as before, so a bad value ends sessions
+    rather than keeping them.
+    """
+    if not valid_after:
+        return False
+    try:
+        return dt.datetime.fromisoformat(login_time) < dt.datetime.fromisoformat(valid_after)
+    except ValueError:
+        return True
+
+
+async def is_session_revoked(user_key: str, login_time: str) -> bool:
+    """True if the session began before the account's ``sessions_valid_after``.
+
+    A signed session cookie never expires, so this is the only way to end one
+    short of rotating the secret key. Infogami's ``AccountManager.get_user()``
+    makes the same check for everything that goes through infobase; this covers
+    what verifies the cookie in Open Library itself. Reads infobase's store table
+    directly, so that routes which must not block can await it.
+    """
+    valid_after = await fetch_val(
+        "SELECT json::jsonb ->> 'sessions_valid_after' FROM store WHERE key = %(key)s",
+        {"key": "account/" + user_key.removeprefix("/people/")},
+    )
+    return session_began_before(login_time, valid_after)
 
 
 # The challenge page itself: checking cookies there would bounce a flagged visitor
@@ -802,6 +834,17 @@ class OpenLibraryAccount(Account):
         site.get().store[self._key] = _ol_account
         self.internetarchive_itemname = itemname
         stats.increment("ol.account.xauth.linked")
+
+    def revoke_sessions(self) -> None:
+        """End every session of this account issued before now, on every device.
+
+        Careful, this will save any other changes to the ol user object as well
+        """
+        _ol_account = site.get().store.get(self._key)
+        valid_after = dt.datetime(*time.gmtime()[:6]).isoformat()
+        _ol_account["sessions_valid_after"] = valid_after
+        site.get().store[self._key] = _ol_account
+        self.sessions_valid_after = valid_after
 
     def save_s3_keys(self, s3_keys: dict) -> None:
         _ol_account = site.get().store.get(self._key)

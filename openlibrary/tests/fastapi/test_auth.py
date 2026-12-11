@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 from unittest.mock import MagicMock, patch
 
+import pytest
 from fastapi import Depends, FastAPI
 from fastapi.security import APIKeyCookie
 from fastapi.testclient import TestClient
@@ -32,45 +33,68 @@ def test_session_cookie_auto_error_is_false():
     assert session_cookie.auto_error is False
 
 
-def test_authenticate_user_from_cookie_returns_none_for_none():
-    result = authenticate_user_from_cookie(None)
+@pytest.mark.asyncio
+async def test_authenticate_user_from_cookie_returns_none_for_none():
+    result = await authenticate_user_from_cookie(None)
     assert result is None
 
 
-def test_authenticate_user_from_cookie_returns_none_for_empty_string():
-    result = authenticate_user_from_cookie("")
+@pytest.mark.asyncio
+async def test_authenticate_user_from_cookie_returns_none_for_empty_string():
+    result = await authenticate_user_from_cookie("")
     assert result is None
 
 
-def test_authenticate_user_from_cookie_returns_none_for_bad_format():
+@pytest.mark.asyncio
+async def test_authenticate_user_from_cookie_returns_none_for_bad_format():
     # Only 2 parts instead of 3
-    result = authenticate_user_from_cookie("/people/user,timestamp")
+    result = await authenticate_user_from_cookie("/people/user,timestamp")
     assert result is None
 
 
-def test_authenticate_user_from_cookie_returns_none_for_invalid_hash():
+@pytest.mark.asyncio
+async def test_authenticate_user_from_cookie_returns_none_for_invalid_hash():
     """A cookie with a structurally valid format but wrong hash returns None."""
     with patch("openlibrary.fastapi.auth.get_secret_key", return_value="secret"), patch("openlibrary.fastapi.auth.verify_hash", return_value=False):
-        result = authenticate_user_from_cookie("/people/testuser,2026-01-01T00:00:00,badsalt$badhash")
+        result = await authenticate_user_from_cookie("/people/testuser,2026-01-01T00:00:00,badsalt$badhash")
     assert result is None
 
 
-def test_authenticate_user_from_cookie_returns_none_for_missing_people_prefix():
+@pytest.mark.asyncio
+async def test_authenticate_user_from_cookie_returns_none_for_missing_people_prefix():
     """A cookie whose user_key doesn't start with /people/ is rejected."""
     with patch("openlibrary.fastapi.auth.get_secret_key", return_value="secret"), patch("openlibrary.fastapi.auth.verify_hash", return_value=True):
-        result = authenticate_user_from_cookie("badkey,2026-01-01T00:00:00,salt$hash")
+        result = await authenticate_user_from_cookie("badkey,2026-01-01T00:00:00,salt$hash")
     assert result is None
 
 
-def test_authenticate_user_from_cookie_returns_user_for_valid_cookie():
+@pytest.mark.asyncio
+async def test_authenticate_user_from_cookie_returns_user_for_valid_cookie():
     """A structurally valid cookie with a passing hash returns an AuthenticatedUser."""
-    with patch("openlibrary.fastapi.auth.get_secret_key", return_value="secret"), patch("openlibrary.fastapi.auth.verify_hash", return_value=True):
-        result = authenticate_user_from_cookie("/people/testuser,2026-01-01T00:00:00,salt$hash")
+    with (
+        patch("openlibrary.fastapi.auth.get_secret_key", return_value="secret"),
+        patch("openlibrary.fastapi.auth.verify_hash", return_value=True),
+        patch("openlibrary.fastapi.auth.is_session_revoked", return_value=False) as mock_revoked,
+    ):
+        result = await authenticate_user_from_cookie("/people/testuser,2026-01-01T00:00:00,salt$hash")
+    mock_revoked.assert_awaited_once_with("/people/testuser", "2026-01-01T00:00:00")
 
     assert isinstance(result, AuthenticatedUser)
     assert result.username == "testuser"
     assert result.user_key == "/people/testuser"
     assert result.timestamp == "2026-01-01T00:00:00"
+
+
+@pytest.mark.asyncio
+async def test_authenticate_user_from_cookie_returns_none_for_revoked_session():
+    """A genuine cookie issued before the account's sessions_valid_after is rejected."""
+    with (
+        patch("openlibrary.fastapi.auth.get_secret_key", return_value="secret"),
+        patch("openlibrary.fastapi.auth.verify_hash", return_value=True),
+        patch("openlibrary.fastapi.auth.is_session_revoked", return_value=True),
+    ):
+        result = await authenticate_user_from_cookie("/people/testuser,2026-01-01T00:00:00,salt$hash")
+    assert result is None
 
 
 # ---------------------------------------------------------------------------

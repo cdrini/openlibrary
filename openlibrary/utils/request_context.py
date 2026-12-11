@@ -76,9 +76,9 @@ visitor: ContextVar[Visitor | None] = ContextVar("visitor", default=None)
 
 def _visitor(cookie_value: str | None, is_bot: bool) -> Visitor:
     """The visitor for a session cookie. Only checks the cookie's signature; looks nothing up."""
-    from openlibrary.fastapi.auth import authenticate_user_from_cookie  # noqa: PLC0415
+    from openlibrary.fastapi.auth import read_signed_session_cookie  # noqa: PLC0415
 
-    user = authenticate_user_from_cookie(cookie_value)
+    user = read_signed_session_cookie(cookie_value)
     return Visitor(user_key=user.user_key if user else None, is_bot=is_bot)
 
 

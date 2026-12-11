@@ -328,3 +328,39 @@ def test_delete_infobase_data_removes_the_account_record_last(mock_site):
     # the activation link (the source of the anonymous username), then the account record (the IA link)
     assert deleted[-2:] == ["account/testuser/verify", "account/testuser"]
     assert "account-email/test@example.com" in deleted
+
+
+@pytest.mark.parametrize(
+    ("login_time", "valid_after", "before"),
+    [
+        ("2026-11-20T11:12:17", None, False),
+        ("2026-11-20T11:12:17", "", False),
+        ("2026-11-20T11:12:17", "2026-12-03T08:00:00", True),
+        ("2026-12-03T08:00:00", "2026-12-03T08:00:00", False),
+        ("2026-12-04T00:00:00", "2026-12-03T08:00:00", False),
+        ("2026-12-04T00:00:00", "not a date", True),
+        ("not a date", "2026-12-03T08:00:00", True),
+    ],
+)
+def test_session_began_before(login_time, valid_after, before):
+    assert model.session_began_before(login_time, valid_after) is before
+
+
+@pytest.mark.asyncio
+async def test_is_session_revoked_reads_the_account_record(monkeypatch):
+    fetch_val = AsyncMock(return_value="2026-12-03T08:00:00")
+    monkeypatch.setattr(model, "fetch_val", fetch_val)
+    assert await model.is_session_revoked("/people/drinibot", "2026-11-20T11:12:17") is True
+    assert await model.is_session_revoked("/people/drinibot", "2026-12-04T00:00:00") is False
+    assert fetch_val.await_args.args[1] == {"key": "account/drinibot"}
+
+
+@mock.patch("openlibrary.accounts.model.site")
+def test_revoke_sessions_sets_sessions_valid_after(mock_site):
+    store = {"account/drinibot": {"username": "drinibot"}}
+    mock_site.get.return_value.store = store
+    account = OpenLibraryAccount(_key="account/drinibot", username="drinibot")
+    with mock.patch("openlibrary.accounts.model.time.gmtime", return_value=(2026, 12, 11, 9, 30, 0, 0, 0, 0)):
+        account.revoke_sessions()
+    assert store["account/drinibot"] == {"username": "drinibot", "sessions_valid_after": "2026-12-11T09:30:00"}
+    assert account.sessions_valid_after == "2026-12-11T09:30:00"

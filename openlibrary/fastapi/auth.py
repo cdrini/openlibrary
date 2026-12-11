@@ -16,7 +16,7 @@ from fastapi.security import APIKeyCookie
 from pydantic import BaseModel, Field
 
 from openlibrary.accounts import get_current_user
-from openlibrary.accounts.model import get_secret_key, verify_hash
+from openlibrary.accounts.model import get_secret_key, is_session_revoked, verify_hash
 from openlibrary.config import LOGIN_COOKIE_NAME
 
 logger = logging.getLogger(__name__)
@@ -50,14 +50,18 @@ session_cookie = APIKeyCookie(
 )
 
 
-def authenticate_user_from_cookie(cookie_value: str | None) -> AuthenticatedUser | None:
-    """Authenticate a user from a session cookie.
+def read_signed_session_cookie(cookie_value: str | None) -> AuthenticatedUser | None:
+    """The user a session cookie names, if its signature is valid.
+
+    Doesn't check whether the session was revoked, so it must not be used to
+    authenticate: use ``authenticate_user_from_cookie``. Only for labels such
+    as the request metrics' visitor, where a database lookup isn't worth it.
 
     Args:
         cookie_value: The raw cookie value (URL-encoded), or None
 
     Returns:
-        AuthenticatedUser if cookie is valid, None otherwise
+        AuthenticatedUser if the signature is valid, None otherwise
     """
     if not cookie_value:
         return None
@@ -97,6 +101,21 @@ def authenticate_user_from_cookie(cookie_value: str | None) -> AuthenticatedUser
         return None
 
 
+async def authenticate_user_from_cookie(cookie_value: str | None) -> AuthenticatedUser | None:
+    """Authenticate a user from a session cookie.
+
+    Args:
+        cookie_value: The raw cookie value (URL-encoded), or None
+
+    Returns:
+        AuthenticatedUser if the cookie is validly signed and its session not revoked, None otherwise
+    """
+    user = read_signed_session_cookie(cookie_value)
+    if user and await is_session_revoked(user.user_key, user.timestamp):
+        return None
+    return user
+
+
 async def get_authenticated_user(
     session: Annotated[str | None, Depends(session_cookie)],
 ) -> AuthenticatedUser | None:
@@ -113,7 +132,7 @@ async def get_authenticated_user(
         else:
             raise HTTPException(status_code=401, detail="Not authenticated")
     """
-    return authenticate_user_from_cookie(session)
+    return await authenticate_user_from_cookie(session)
 
 
 async def require_authenticated_user(
