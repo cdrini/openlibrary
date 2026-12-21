@@ -36,10 +36,11 @@ from openlibrary.plugins.worksearch.schemes.authors import AuthorSearchScheme
 from openlibrary.plugins.worksearch.schemes.editions import EditionSearchScheme
 from openlibrary.plugins.worksearch.schemes.works import (
     WorkSearchScheme,
+    pop_shelf_fields,
 )
 from openlibrary.plugins.worksearch.search import execute_solr_query_async
 from openlibrary.plugins.worksearch.sort_menu import SortMenu
-from openlibrary.solr.query_utils import fully_escape_query
+from openlibrary.solr.query_utils import fully_escape_query, luqum_parser
 from openlibrary.utils.async_utils import async_bridge
 from openlibrary.utils.isbn import normalize_isbn
 from openlibrary.utils.request_context import get_request_lang, req_context, site
@@ -528,6 +529,8 @@ async def run_solr_query_async(
     """
     Builds and executes a synchronous Solr query.
     """
+    if isinstance(scheme, WorkSearchScheme) and param and param.get("q"):
+        await scheme.load_shelves(param["q"])
     params, fields = _prepare_solr_query_params(
         scheme,
         param,
@@ -1237,6 +1240,12 @@ def validate_search_json_query(q: str | None) -> str | None:
     BLOCKED_QUERIES = {"the"}
     if q and q.lower() in BLOCKED_QUERIES:
         return (f"Invalid query; the following queries are not allowed: {', '.join(sorted(BLOCKED_QUERIES))}",)
+
+    if q and "shelf" in q.lower():
+        try:
+            pop_shelf_fields(luqum_parser(WorkSearchScheme(lang="en").process_user_query(q)))
+        except ValueError as e:
+            return str(e)
 
     return None
 

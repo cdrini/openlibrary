@@ -39,7 +39,7 @@ from openlibrary.utils.lcc import (
     normalize_lcc_range,
     short_lcc_to_sortable_lcc,
 )
-from openlibrary.utils.request_context import req_context, site
+from openlibrary.utils.request_context import req_context, site, visitor
 
 logger = logging.getLogger("openlibrary.worksearch")
 re_author_key = re.compile(r"(OL\d+A)")
@@ -289,13 +289,40 @@ class WorkSearchScheme(SearchScheme):
 
     def __init__(self, lang: str | None = None, solr_editions: bool = True):
         self.solr_editions = solr_editions
+        # The books on each shelf named in the query's shelf: fields, by the shelf as written
+        self.shelf_books: dict[str, list[dict]] = {}
         super().__init__(lang=lang)
 
     def is_search_field(self, field: str):
         # New variable introduced to prevent rewriting the input.
         if field.startswith(("work.", "edition.")):
             return self.is_search_field(field.partition(".")[2])
-        return super().is_search_field(field) or field.startswith("id_")
+        return super().is_search_field(field) or field.startswith("id_") or field == "shelf"
+
+    async def load_shelves(self, q: str) -> None:
+        """
+        Fetch the reading-log shelves that q's shelf: fields name, for q_to_solr_params to filter by.
+        `shelf:already-read` is the logged-in reader's shelf, `shelf:ScarTissue/already-read` someone
+        else's. A shelf that doesn't exist, or whose reading log is private to someone else, is empty.
+        """
+        # Imported here since bookshelves imports this module
+        from openlibrary.core.bookshelves import Bookshelves
+        from openlibrary.core.infobase_async import is_reading_log_public
+
+        if "shelf" not in q.lower():
+            return
+        try:
+            _, shelves = pop_shelf_fields(luqum_parser(self.process_user_query(q)))
+        except ValueError:
+            # q_to_solr_params raises it again for the user
+            return
+        me = (v.user_key or "").removeprefix("/people/") if (v := visitor.get()) else ""
+        for shelf in shelves:
+            username, _, name = shelf.rpartition("/")
+            username = username or me
+            shelf_id = Bookshelves.PRESET_BOOKSHELVES_JSON.get(name.lower().replace("-", "_"))
+            visible = bool(username and shelf_id) and (username == me or await is_reading_log_public(f"/people/{username}"))
+            self.shelf_books[shelf] = await Bookshelves.get_shelf_books_async(username, cast(int, shelf_id)) if visible else []
 
     def transform_user_query(self, user_query: str, q_tree: luqum.tree.Item) -> luqum.tree.Item:
         has_search_fields = False
@@ -354,7 +381,14 @@ class WorkSearchScheme(SearchScheme):
         # We need to parse the tree so that it gets transformed using the
         # special OL query parsing rules (different from default solr!)
         # See luqum_parser for details.
-        work_q_tree = luqum_parser(q)
+        work_q_tree, shelves = pop_shelf_fields(luqum_parser(q))
+        work_q_tree = work_q_tree or luqum_parser("*:*")
+        logged_editions: list[str] = []
+        for shelf in shelves:
+            books = self.shelf_books.get(shelf, [])
+            # {!terms} copes with tens of thousands of keys; an empty shelf matches nothing
+            new_params.append(("fq", "{!terms f=key}" + ",".join(f"/works/OL{b['work_id']}W" for b in books) if books else "-key:*"))
+            logged_editions += [f"/books/OL{b['edition_id']}M" for b in books if b["edition_id"]]
 
         # Removes the work prefix from fields; used as the callable argument for 'luqum_replace_field'
         def remove_work_prefix(field: str) -> str:
@@ -655,10 +689,14 @@ class WorkSearchScheme(SearchScheme):
                             f"{full_ed_query}^=1000",
                             full_ed_query,
                             ed_boosts,
+                            # The edition the reader logged is the one shown
+                            "({!terms f=key v=$shelfEditions})^=10000" if logged_editions else "",
                         )
                     ),
                 )
             )
+            if logged_editions:
+                new_params.append(("editions.shelfEditions", ",".join(logged_editions)))
             new_params.append(("editions.rows", "1"))
             new_params.append(("editions.fl", ",".join(edition_fields)))
         return new_params
@@ -809,6 +847,33 @@ class WorkSearchScheme(SearchScheme):
             if coerced := provider_acquisition_as_opds(acquisition, trusted_name):
                 links.append(coerced)
         return links
+
+
+def pop_shelf_fields(q_tree: luqum.tree.Item) -> tuple[luqum.tree.Item | None, list[str]]:
+    """
+    Take the shelf: fields out of a parsed query. Words that bound to a shelf field (as in
+    `shelf:already-read poetry`) stay in the query.
+    :return: the rest of the query (None if nothing is left), and the shelves named, e.g. ScarTissue/already-read
+    """
+    shelves = []
+    found = [(node, parents) for node, parents in luqum_traverse(q_tree) if isinstance(node, luqum.tree.SearchField) and node.name == "shelf"]
+    for node, parents in found:
+        # Shelves are applied as filters, so they can only narrow the search
+        if any(isinstance(p, (luqum.tree.OrOperation, luqum.tree.Not, luqum.tree.Prohibit)) for p in parents):
+            raise ValueError("shelf: can't be ORed or negated")
+        words = list(node.expr.expr.children) if isinstance(node.expr, (luqum.tree.Group, luqum.tree.FieldGroup)) else [node.expr]
+        shelves.append(str(words[0]).strip().replace("\\", "").strip('"'))
+        rest = luqum.tree.Group(luqum.tree.UnknownOperation(*words[1:]), head=node.head, tail=node.tail) if len(words) > 1 else None
+        if not parents:
+            return rest, shelves
+        if rest:
+            luqum_replace_child(parents[-1], node, rest)
+        else:
+            try:
+                luqum_remove_child(node, parents)
+            except EmptyTreeError:
+                return None, shelves
+    return q_tree, shelves
 
 
 def lcc_transform(sf: luqum.tree.SearchField):

@@ -3,7 +3,7 @@ from unittest.mock import patch
 import pytest
 import web
 
-from openlibrary.plugins.worksearch.schemes.works import WorkSearchScheme
+from openlibrary.plugins.worksearch.schemes.works import WorkSearchScheme, pop_shelf_fields
 from openlibrary.solr.query_utils import luqum_parser
 
 pytestmark = pytest.mark.usefixtures("request_context_fixture")
@@ -271,3 +271,46 @@ def test_build_q_from_params_skips_blank_values():
 @pytest.mark.parametrize("query", ["   ", "\t\n "])
 def test_process_user_query_blank(query):
     assert WorkSearchScheme().process_user_query(query) == ""
+
+
+SHELF_TESTS = {
+    "Shelf only": ("shelf:already-read", None, ["already-read"]),
+    "Another reader's shelf": ("shelf:ScarTissue/already-read", None, ["ScarTissue/already-read"]),
+    "Words bound to the shelf stay in the query": ("shelf:already-read poetry", "(poetry)", ["already-read"]),
+    "Alongside other fields": ("subject:poetry shelf:want-to-read", "subject:poetry", ["want-to-read"]),
+}
+
+
+@pytest.mark.parametrize(("query", "rest", "shelves"), SHELF_TESTS.values(), ids=SHELF_TESTS.keys())
+def test_pop_shelf_fields(query, rest, shelves):
+    s = WorkSearchScheme(lang="en")
+    q_tree, found = pop_shelf_fields(luqum_parser(s.process_user_query(query)))
+    assert (str(q_tree).strip() if q_tree else None) == rest
+    assert found == shelves
+
+
+@pytest.mark.parametrize("query", ["poetry OR shelf:already-read", "-shelf:already-read poetry", "NOT shelf:already-read"])
+def test_pop_shelf_fields_only_narrows(query):
+    s = WorkSearchScheme(lang="en")
+    with pytest.raises(ValueError, match="shelf"):
+        pop_shelf_fields(luqum_parser(s.process_user_query(query)))
+
+
+def test_q_to_solr_params_shelf():
+    s = WorkSearchScheme(lang="en")
+    s.shelf_books["already-read"] = [{"work_id": 1, "edition_id": 5}, {"work_id": 2, "edition_id": None}]
+    with patch("openlibrary.plugins.worksearch.schemes.works.convert_iso_to_marc") as mock_fn:
+        mock_fn.return_value = "eng"
+        params = s.q_to_solr_params(s.process_user_query("shelf:already-read poetry"), {"editions:[subquery]"}, [])
+    params_d = dict(params)
+    assert params_d["fq"] == "{!terms f=key}/works/OL1W,/works/OL2W"
+    assert params_d["userWorkQuery"] == "(poetry)"
+    # The logged edition is the one shown
+    assert params_d["editions.shelfEditions"] == "/books/OL5M"
+    assert "$shelfEditions" in params_d["editions.q"]
+
+
+def test_q_to_solr_params_unloaded_shelf_matches_nothing():
+    s = WorkSearchScheme(lang="en")
+    params = s.q_to_solr_params(s.process_user_query("shelf:someone/already-read"), {"key"}, [])
+    assert dict(params)["fq"] == "-key:*"

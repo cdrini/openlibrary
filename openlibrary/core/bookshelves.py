@@ -728,6 +728,14 @@ class Bookshelves(db.CommonExtras):
             return await get_sorted_reading_log_books(query_params=query_params, sort=sort, checkin_year=checkin_year, fq=fq)
 
     @classmethod
+    async def get_shelf_books_async(cls, username: str, bookshelf_id: int) -> list[dict]:
+        """The work_id and edition_id (None if no edition was logged) of every book on a user's shelf."""
+        return await fetch_all(
+            "SELECT work_id, edition_id FROM bookshelves_books WHERE username = %(username)s AND bookshelf_id = %(bookshelf_id)s",
+            {"username": username, "bookshelf_id": bookshelf_id},
+        )
+
+    @classmethod
     def iterate_users_logged_books(cls, username: str) -> Iterable[dict]:
         """
         Heavy users will have long lists of books which consume lots of memory and
